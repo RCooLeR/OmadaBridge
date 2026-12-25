@@ -48,7 +48,7 @@ func (c *Client) withWebControlSession(ctx context.Context, expectedSiteID strin
 		return fmt.Errorf("control site does not match the configured site")
 	}
 	if authenticate {
-		if err := c.ensureLoggedIn(); err != nil {
+		if err := c.ensureLoggedInCtx(ctx); err != nil {
 			return fmt.Errorf("authenticate control session: %w", err)
 		}
 	}

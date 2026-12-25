@@ -2,6 +2,15 @@
 .idea
 .gitattributes
 .gitignore
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.crt
+debugdump*
+dist
+coverage*
 docs
 *.md
 Makefile

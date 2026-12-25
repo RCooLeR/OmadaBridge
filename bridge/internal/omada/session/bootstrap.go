@@ -23,7 +23,14 @@ func createHttpClient(insecure bool, timeout int) (*http.Client, error) {
 	t.MaxConnsPerHost = 100
 	t.MaxIdleConnsPerHost = 100
 
-	client := &http.Client{Transport: t, Timeout: time.Duration(timeout) * time.Second, Jar: jar}
+	client := &http.Client{
+		Transport: t,
+		Timeout:   time.Duration(timeout) * time.Second,
+		Jar:       jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
 	if insecure {
 		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}

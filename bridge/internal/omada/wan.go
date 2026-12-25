@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/RCooLeR/omada_exporter/internal/model"
 	"github.com/RCooLeR/omada_exporter/internal/omada/session"
@@ -17,8 +18,8 @@ func (c *Client) GetWans(gw *model.Gateway) error {
 		return err
 	}
 	omadaCID, siteID := c.ContextIDs()
-	url := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/gateways/%s/wan-status", c.session.Config.Host, omadaCID, siteID, gw.Mac)
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/gateways/%s/wan-status", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID), url.PathEscape(gw.Mac))
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return err
 	}

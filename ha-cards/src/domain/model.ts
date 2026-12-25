@@ -14,7 +14,6 @@ import type {
   RadioRecord,
   SiteSummary
 } from "../types/ha-types";
-import { toNumber } from "./format";
 import { attachNetworkQuality, isNetworkQualityMetric } from "./network-quality-model";
 import { isControlEntity } from "./control-model";
 import { linkMetricValue } from "./wan-status-model";
@@ -22,6 +21,30 @@ import { linkMetricValue } from "./wan-status-model";
 const dashboardModelCache = new WeakMap<HomeAssistant["states"], Map<string, DashboardModel>>();
 const recordUpdatedAt = new WeakMap<object, number>();
 const metricUpdatedAt = new WeakMap<object, Map<string, number>>();
+
+function parseOptionalNumber(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === "boolean") {
+    return value ? 1 : 0;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed === "" || trimmed === "unavailable" || trimmed === "unknown") {
+      return undefined;
+    }
+    if (trimmed === "on") {
+      return 1;
+    }
+    if (trimmed === "off") {
+      return 0;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
 
 function entityObservedAt(entity: HassEntity): number {
   const value = String(entity.attributes.last_updated ?? entity.last_updated ?? "").trim();
@@ -872,7 +895,7 @@ export function buildDashboardModel(hass: HomeAssistant, filter?: string | Dashb
       continue;
     }
 
-    const value = toNumber(entity.state);
+    const value = parseOptionalNumber(entity.state);
 
     if (isNetworkQualityMetric(metric)) {
       qualityEntities.push(entity);
@@ -920,7 +943,11 @@ export function buildDashboardModel(hass: HomeAssistant, filter?: string | Dashb
         radios.set(key, radio);
       }
 
-      radio.metrics[metric] = value;
+      if (value !== undefined) {
+        radio.metrics[metric] = value;
+      } else {
+        delete radio.metrics[metric];
+      }
       radio.attrs = { ...radio.attrs, ...entity.attributes };
       continue;
     }
@@ -937,7 +964,11 @@ export function buildDashboardModel(hass: HomeAssistant, filter?: string | Dashb
         existing.updatedAt = observedAt;
       }
       if (observedAt >= (existing.metricUpdatedAt.get(metric) ?? -1)) {
-        existing.metrics[metric] = value;
+        if (value !== undefined) {
+          existing.metrics[metric] = value;
+        } else {
+          delete existing.metrics[metric];
+        }
         existing.metricUpdatedAt.set(metric, observedAt);
       }
       lags.set(key, existing);
@@ -988,14 +1019,14 @@ export function buildDashboardModel(hass: HomeAssistant, filter?: string | Dashb
         joinKeyParts(attrString(entity, "name"), attrString(entity, "peer_name"))
       ]);
       peer.name = attrString(entity, "peer_name") || attrString(entity, "remote_ip") || attrString(entity, "peer_id") || peer.name;
-      peer.metrics[metric] = value;
+      setLatestMetric(peer, metric, value, entity);
 
       const parent = ensureVpnParentRow(vpns, entity);
-      if (metric === "omada_site_to_site_vpn_peer_down_bytes") {
+      if (value !== undefined && metric === "omada_site_to_site_vpn_peer_down_bytes") {
         parent.metrics.omada_site_to_site_vpn_peer_down_bytes_total =
           (parent.metrics.omada_site_to_site_vpn_peer_down_bytes_total ?? 0) + value;
       }
-      if (metric === "omada_site_to_site_vpn_peer_up_bytes") {
+      if (value !== undefined && metric === "omada_site_to_site_vpn_peer_up_bytes") {
         parent.metrics.omada_site_to_site_vpn_peer_up_bytes_total =
           (parent.metrics.omada_site_to_site_vpn_peer_up_bytes_total ?? 0) + value;
       }
@@ -1017,7 +1048,7 @@ export function buildDashboardModel(hass: HomeAssistant, filter?: string | Dashb
           row.attrs.remote_ip_runtime = remoteIp;
         }
       }
-      row.metrics[metric] = value;
+      setLatestMetric(row, metric, value, entity);
       continue;
     }
 
