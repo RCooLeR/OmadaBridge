@@ -2,6 +2,7 @@ package omada
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,4 +170,19 @@ func TestEnrichDevicesRunsConcurrentlyWithinLimit(t *testing.T) {
 			t.Fatalf("maximum concurrent enrichments = %d, want %d", got, deviceEnrichmentConcurrency)
 		}
 	})
+}
+
+func TestDevicesResponseSkipsUnknownDeviceTypes(t *testing.T) {
+	payload := `{"result":[
+		{"mac":"02-00-00-00-00-01","type":"gateway","name":"GW"},
+		{"mac":"02-00-00-00-00-99","type":"future_device","name":"Unknown"},
+		{"mac":"02-00-00-00-00-02","type":"switch","name":"SW"}
+	]}`
+	var resp devicesResponse
+	if err := json.Unmarshal([]byte(payload), &resp); err != nil {
+		t.Fatalf("Unmarshal() error = %v, want unknown device skipped", err)
+	}
+	if len(resp.Result) != 2 {
+		t.Fatalf("len(resp.Result) = %d, want 2", len(resp.Result))
+	}
 }

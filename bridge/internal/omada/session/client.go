@@ -62,6 +62,14 @@ func (c *Client) SetContextIDs(omadaCID, siteID string) {
 	c.contextMu.Unlock()
 }
 
+// setControllerID atomically updates only the controller identifier without
+// overwriting concurrent siteID updates.
+func (c *Client) setControllerID(omadaCID string) {
+	c.contextMu.Lock()
+	c.omadaCID = omadaCID
+	c.contextMu.Unlock()
+}
+
 // Settings returns the shared exporter configuration. Callers must treat it as read-only
 // after startup; it is not a snapshot and may contain credentials.
 func (c *Client) Settings() *config.Config {

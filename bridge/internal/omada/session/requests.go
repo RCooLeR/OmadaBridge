@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -137,6 +138,40 @@ func (c *Client) ensureLoggedIn() error {
 		return nil, nil
 	})
 	return err
+}
+
+// ensureLoggedInCtx waits for web session authentication while honoring ctx cancellation.
+func (c *Client) ensureLoggedInCtx(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ch := c.webAuthGroup.DoChan("web-auth", func() (any, error) {
+		unlock, err := c.webAuthTransition.lockControlContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+
+		loggedIn, err := c.isLoggedInCtx(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !loggedIn {
+			log.Info().Str("user", c.Config.Username).Msg("not logged in, logging in")
+			omadaCID, _ := c.ContextIDs()
+			if err := c.loginCtx(ctx, omadaCID); err != nil || c.currentWebToken() == "" {
+				log.Error().Err(err).Msg("failed to login")
+				return nil, err
+			}
+		}
+		return nil, nil
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
 }
 
 // reauthenticateWebSession refreshes the web session after authentication expires.
@@ -304,8 +339,7 @@ func (c *Client) reauthenticateOpenAPISession() error {
 		if err := c.loginOpenAPI(omadaCID); err != nil {
 			return nil, err
 		}
-		_, siteID := c.ContextIDs()
-		c.SetContextIDs(omadaCID, siteID)
+		c.setControllerID(omadaCID)
 		c.invalidateRequestCache()
 		return nil, nil
 	})

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/RCooLeR/omada_exporter/internal/model"
 	"github.com/RCooLeR/omada_exporter/internal/omada/session"
@@ -14,8 +15,8 @@ import (
 // decoded port, LAG, uplink, traffic, power, and temperature fields onto sw.
 func (c *Client) GetPortsAndLags(sw *model.Switch) error {
 	omadaCID, siteID := c.ContextIDs()
-	url := fmt.Sprintf("%s/%s/api/v2/sites/%s/switches/%s", c.session.Config.Host, omadaCID, siteID, sw.Mac)
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := fmt.Sprintf("%s/%s/api/v2/sites/%s/switches/%s", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID), url.PathEscape(sw.Mac))
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return err
 	}
@@ -54,8 +55,8 @@ func (c *Client) GetPortsAndLags(sw *model.Switch) error {
 // the decoded ports on ap.
 func (c *Client) GetApPorts(ap *model.AccessPoint) error {
 	omadaCID, siteID := c.ContextIDs()
-	url := fmt.Sprintf("%s/%s/api/v2/sites/%s/eaps/%s/ports", c.session.Config.Host, omadaCID, siteID, ap.Mac)
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := fmt.Sprintf("%s/%s/api/v2/sites/%s/eaps/%s/ports", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID), url.PathEscape(ap.Mac))
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return err
 	}
@@ -88,8 +89,8 @@ func (c *Client) GetApPorts(ap *model.AccessPoint) error {
 // supported speed from the capability list, and stores the result on gw.
 func (c *Client) GetGatewayPorts(gw *model.Gateway) error {
 	omadaCID, siteID := c.ContextIDs()
-	url := fmt.Sprintf("%s/%s/api/v2/sites/%s/gateways/%s", c.session.Config.Host, omadaCID, siteID, gw.Mac)
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := fmt.Sprintf("%s/%s/api/v2/sites/%s/gateways/%s", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID), url.PathEscape(gw.Mac))
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return err
 	}

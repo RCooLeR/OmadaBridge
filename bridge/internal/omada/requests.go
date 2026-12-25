@@ -10,7 +10,10 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-const openAPIPageSize = 100
+const (
+	openAPIPageSize = 100
+	maxOpenAPIPages = 1000
+)
 
 // openAPIGridResponse represents a paginated Open API grid response.
 type openAPIGridResponse[T any] struct {
@@ -37,7 +40,7 @@ func (c *Client) requireOpenAPICredentials() error {
 func (client *Client) fetchOpenAPIGrid[T any](endpointName, urlTemplate string) ([]T, error) {
 	var all []T
 
-	for page := 1; ; page++ {
+	for page := 1; page <= maxOpenAPIPages; page++ {
 		url := fmt.Sprintf(urlTemplate, page, openAPIPageSize)
 		response := openAPIGridResponse[T]{}
 		if err := client.getOpenAPIJSON(url, endpointName, &response); err != nil {
@@ -51,6 +54,8 @@ func (client *Client) fetchOpenAPIGrid[T any](endpointName, urlTemplate string) 
 			return all, nil
 		}
 	}
+
+	return nil, fmt.Errorf("%s exceeded maximum pagination limit (%d pages)", endpointName, maxOpenAPIPages)
 }
 
 // getOpenAPIJSON fetches an Open API endpoint and decodes its JSON response.

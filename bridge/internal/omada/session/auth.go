@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,9 +14,13 @@ import (
 
 // IsLoggedIn reports whether the current web session is still authenticated.
 func (c *Client) IsLoggedIn() (bool, error) {
+	return c.isLoggedInCtx(context.Background())
+}
+
+func (c *Client) isLoggedInCtx(ctx context.Context) (bool, error) {
 	omadaCID, _ := c.ContextIDs()
-	url := fmt.Sprintf("%s/%s/api/v2/loginStatus", c.Config.Host, omadaCID)
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := fmt.Sprintf("%s/%s/api/v2/loginStatus", c.Config.Host, url.PathEscape(omadaCID))
+	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
 		return false, err
 	}
@@ -100,7 +105,11 @@ func (c *Client) Login() error {
 }
 
 func (c *Client) login(omadaCID string) error {
-	url := fmt.Sprintf("%s/%s/api/v2/login", c.Config.Host, omadaCID)
+	return c.loginCtx(context.Background(), omadaCID)
+}
+
+func (c *Client) loginCtx(ctx context.Context, omadaCID string) error {
+	reqURL := fmt.Sprintf("%s/%s/api/v2/login", c.Config.Host, url.PathEscape(omadaCID))
 	jsonStr, err := json.Marshal(struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -112,7 +121,7 @@ func (c *Client) login(omadaCID string) error {
 		return fmt.Errorf("encode web login request: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonStr))
+	req, err := http.NewRequestWithContext(ctx, "POST", reqURL, bytes.NewBuffer(jsonStr))
 	if err != nil {
 		return err
 	}
