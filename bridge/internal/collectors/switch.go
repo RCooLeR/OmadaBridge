@@ -26,6 +26,9 @@ func (c *DeviceCollector) collectSwitch(ch chan<- prometheus.Metric, sw *model.S
 		c.client.Settings().Site,
 		siteID,
 	}
+	if temp := sw.GetTemp(); temp > 0 {
+		ch <- prometheus.MustNewConstMetric(c.omadaDeviceTemp, prometheus.GaugeValue, temp, labels...)
+	}
 	ch <- prometheus.MustNewConstMetric(c.omadaDeviceTxRate, prometheus.GaugeValue, sw.TxRate, labels...)
 	ch <- prometheus.MustNewConstMetric(c.omadaDeviceRxRate, prometheus.GaugeValue, sw.RxRate, labels...)
 	if sw.PoeSupport {
