@@ -14,6 +14,12 @@ It reads one site through both the **Web API** and **OpenAPI** and serves metric
 
 ## [Changelog](https://github.com/RCooLeR/omada_exporter/blob/master/CHANGELOG.md)
 
+### 2.4.6 - 2026-12-27
+
+- Exported switch temperature as the existing `omada_device_temp` Prometheus gauge when reported by the controller.
+- Hardened Omada sessions, collector pagination, MQTT publisher and device-control safety checks, and Home Assistant card model normalization.
+- Updated Go to 1.27.5 with security fixes (`gorilla/websocket`, `GO-2026-5932`, `paho.mqtt.golang` 1.5.2, `urfave/cli/v3` 3.17.0, `golang.org/x/net` 0.65.0), Alpine base images to 3.25.1, card build tools (TypeScript 7.1.2, Vite 8.4.6), and release tooling.
+
 ### 2.4.5 - 2026-11-09
 
 - Added guarded PoE port power-cycling for supported switches and gateways, with Home Assistant port controls. Device control stays opt-in.
@@ -21,11 +27,6 @@ It reads one site through both the **Web API** and **OpenAPI** and serves metric
 - Fixed client inventory on controllers whose v2 clients endpoint returns HTTP 404 by falling back to v1.
 - The Home Assistant card now shows all switch and gateway ports instead of the first 18.
 - Updated Go to 1.27.3 and the Alpine base image to 3.24.4, with refreshed dependencies.
-
-### 2.4.4 - 2026-10-18
-
-- Reorganized controller operations, CLI commands and HTTP wiring internally; metrics and configuration are unchanged.
-- Fixed MQTT publisher shutdown when HTTP serving exits, including server startup failures.
 
 Full history: [CHANGELOG.md](https://github.com/RCooLeR/omada_exporter/blob/master/CHANGELOG.md) · [GitHub Releases](https://github.com/RCooLeR/omada_exporter/releases)
 

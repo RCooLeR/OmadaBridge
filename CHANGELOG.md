@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+## [2.4.6] - 2026-12-27
+
+### Added
+- Export switch temperature as a Prometheus gauge (`omada_device_temp`) when reported by the controller, omitting absent or non-positive readings ([#62](https://github.com/RCooLeR/OmadaBridge/pull/62)).
+
+### Changed
+- Move the CLI package from `bridge/cmd` to `bridge/internal/cli` and organize Home Assistant card sources by role without changing metrics, flags, or card configuration ([#52](https://github.com/RCooLeR/OmadaBridge/pull/52)).
+- Update Go to 1.27.5, `paho.mqtt.golang` to 1.5.2, `urfave/cli/v3` to 3.17.0, `prometheus/common` to 0.75.0, `klauspost/compress` to 1.21.0, `golang.org/x/net` to 0.65.0, card build dependencies (TypeScript 7.1.2, Vite 8.4.6, Node.js 26.15.1), digest-pinned `golang:1.27.5-alpine3.25` and `alpine:3.25.1` container images, and CI/release tooling (Cosign 3.1.7, GoReleaser 2.20.7).
+
+### Fixed
+- Harden Omada sessions (bounded response reads, context-aware auth and redirect guards, URL path escaping), collector pagination and metric guards, MQTT publisher and device-control safety checks, `.dockerignore`, and Home Assistant card model normalization ([#61](https://github.com/RCooLeR/OmadaBridge/pull/61)).
+
+### Security
+- Address Go standard-library and transitive advisories (CVE-2026-97044, CVE-2026-97047–97050, CVE-2026-97053–97054, GO-2026-5932, and GO-2026-6278).
+
 ## [2.4.5] - 2026-11-09
 
 ### Added
