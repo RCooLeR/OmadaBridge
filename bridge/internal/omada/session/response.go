@@ -165,6 +165,22 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+const (
+	omadaErrorOperationForbidden  = -1005
+	omadaErrorLoginRequired       = -1200
+	omadaErrorTokenExpired        = -44112
+	omadaErrorOpenAPIUnauthorized = -44116
+)
+
+// apiResponseInspection captures auth-failure and API-failure signals in one
+// pass over the response body so MSP target views do not re-read and re-parse
+// every JSON response for RequestStats accounting.
+type apiResponseInspection struct {
+	authFailed     bool
+	definitiveAuth bool
+	apiFailed      bool
+}
+
 // isHTTPAuthStatus reports whether the status code indicates an authentication failure.
 func isHTTPAuthStatus(statusCode int) bool {
 	return statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden
@@ -183,60 +199,97 @@ func isAuthRelatedMessage(message string) bool {
 		(strings.Contains(message, "auth") && (strings.Contains(message, "fail") || strings.Contains(message, "expired")))
 }
 
-// isWebAPIAuthFailure inspects a response for Web API authentication failures.
-func isWebAPIAuthFailure(resp *http.Response) (bool, error) {
+func inspectWebAPIResponse(resp *http.Response) (apiResponseInspection, error) {
 	if resp == nil {
-		return false, nil
+		return apiResponseInspection{apiFailed: true}, nil
 	}
-	if isHTTPAuthStatus(resp.StatusCode) {
-		return true, nil
+	if resp.StatusCode == http.StatusUnauthorized {
+		return apiResponseInspection{authFailed: true, definitiveAuth: true, apiFailed: true}, nil
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return apiResponseInspection{authFailed: true, definitiveAuth: false, apiFailed: true}, nil
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		return apiResponseInspection{apiFailed: true}, nil
 	}
 
 	body, err := readAndRestoreBody(resp)
 	if err != nil {
-		return false, err
+		return apiResponseInspection{apiFailed: true}, err
 	}
 
 	var apiErr apiErrorResponse
 	if err := json.Unmarshal(body, &apiErr); err != nil {
-		return false, nil
+		return apiResponseInspection{}, nil
 	}
 
-	if apiErr.ErrorCode != nil && *apiErr.ErrorCode == -1200 {
-		return true, nil
+	code, hasCode := apiErr.errorCode()
+	apiFailed := hasCode && code != 0
+	if hasCode && code == omadaErrorOperationForbidden {
+		// Omada errorCode -1005 ("Operation forbidden.") indicates a permission
+		// or scope refusal for a specific target, not an expired web session.
+		return apiResponseInspection{apiFailed: true}, nil
 	}
-	if apiErr.ErrorCodeSnake != nil && *apiErr.ErrorCodeSnake == -1200 {
-		return true, nil
+	if hasCode && code == omadaErrorLoginRequired {
+		return apiResponseInspection{authFailed: true, definitiveAuth: true, apiFailed: true}, nil
+	}
+	if isAuthRelatedMessage(apiErr.Msg) || isAuthRelatedMessage(apiErr.ErrorMsg) {
+		return apiResponseInspection{authFailed: true, definitiveAuth: false, apiFailed: apiFailed}, nil
+	}
+	return apiResponseInspection{apiFailed: apiFailed}, nil
+}
+
+func inspectOpenAPIResponse(resp *http.Response) (apiResponseInspection, error) {
+	if resp == nil {
+		return apiResponseInspection{apiFailed: true}, nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return apiResponseInspection{authFailed: true, definitiveAuth: true, apiFailed: true}, nil
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return apiResponseInspection{authFailed: true, definitiveAuth: false, apiFailed: true}, nil
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		return apiResponseInspection{apiFailed: true}, nil
 	}
 
-	return isAuthRelatedMessage(apiErr.Msg) || isAuthRelatedMessage(apiErr.ErrorMsg), nil
+	body, err := readAndRestoreBody(resp)
+	if err != nil {
+		return apiResponseInspection{apiFailed: true}, err
+	}
+
+	var apiErr apiErrorResponse
+	if err := json.Unmarshal(body, &apiErr); err != nil {
+		return apiResponseInspection{}, nil
+	}
+
+	code, hasCode := apiErr.errorCode()
+	apiFailed := hasCode && code != 0
+	if hasCode && code == omadaErrorOperationForbidden {
+		// Omada errorCode -1005 ("Operation forbidden.") indicates a permission
+		// or customer-scope refusal, not an expired OpenAPI access token.
+		return apiResponseInspection{apiFailed: true}, nil
+	}
+	if hasCode && (code == http.StatusUnauthorized || code == omadaErrorTokenExpired || code == omadaErrorOpenAPIUnauthorized) {
+		return apiResponseInspection{authFailed: true, definitiveAuth: true, apiFailed: true}, nil
+	}
+	if hasCode && code == http.StatusForbidden {
+		return apiResponseInspection{authFailed: true, definitiveAuth: false, apiFailed: true}, nil
+	}
+	if isAuthRelatedMessage(apiErr.Msg) || isAuthRelatedMessage(apiErr.ErrorMsg) {
+		return apiResponseInspection{authFailed: true, definitiveAuth: false, apiFailed: apiFailed}, nil
+	}
+	return apiResponseInspection{apiFailed: apiFailed}, nil
+}
+
+// isWebAPIAuthFailure inspects a response for Web API authentication failures.
+func isWebAPIAuthFailure(resp *http.Response) (bool, error) {
+	inspection, err := inspectWebAPIResponse(resp)
+	return inspection.authFailed, err
 }
 
 // isOpenAPIAuthFailure inspects a response for Open API authentication failures.
 func isOpenAPIAuthFailure(resp *http.Response) (bool, error) {
-	if resp == nil {
-		return false, nil
-	}
-	if isHTTPAuthStatus(resp.StatusCode) {
-		return true, nil
-	}
-
-	body, err := readAndRestoreBody(resp)
-	if err != nil {
-		return false, err
-	}
-
-	var apiErr apiErrorResponse
-	if err := json.Unmarshal(body, &apiErr); err != nil {
-		return false, nil
-	}
-
-	if apiErr.ErrorCode != nil && isHTTPAuthStatus(*apiErr.ErrorCode) {
-		return true, nil
-	}
-	if apiErr.ErrorCodeSnake != nil && isHTTPAuthStatus(*apiErr.ErrorCodeSnake) {
-		return true, nil
-	}
-
-	return isAuthRelatedMessage(apiErr.Msg) || isAuthRelatedMessage(apiErr.ErrorMsg), nil
+	inspection, err := inspectOpenAPIResponse(resp)
+	return inspection.authFailed, err
 }

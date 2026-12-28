@@ -139,6 +139,19 @@ OmadaBridge wraps each Omada collector with a small layer of scrape-health metri
 | `omada_collector_last_scrape_duration_seconds` | Duration of the most recent collector scrape. | collector |
 | `omada_collector_panics_total` | Total recovered panics for the collector since process start. | collector |
 
+### MSP Mode Self-Metrics and Labels
+
+When running against an Omada controller in [MSP mode](./installation.md#msp-mode), every collector metric receives `customer` and `customer_id` labels, and `omada_collector_*` health metrics receive `customer`, `customer_id`, `site`, and `site_id` labels. The root `/metrics` endpoint also exports six MSP-only self-metrics:
+
+| Metric | Meaning | Labels |
+| --- | --- | --- |
+| `omada_msp_target_up` | `1` when at least one Omada API request for the target succeeded during its last full scrape, `0` when all failed; unchanged when every request was served from cache. | customer, customer_id, site, site_id |
+| `omada_msp_target_scrape_duration_seconds` | Duration of the target's most recent full scrape. | customer, customer_id, site, site_id |
+| `omada_msp_target_api_errors` | Failed Omada API requests (transport error, HTTP error, or non-zero `errorCode`) during the target's last full scrape. | customer, customer_id, site, site_id |
+| `omada_msp_targets` | Number of MSP customer sites currently scraped. | - |
+| `omada_msp_discovery_last_success_timestamp_seconds` | Unix timestamp of the last MSP discovery where the customer list and every selected customer's site list succeeded. | - |
+| `omada_msp_discovery_failures_total` | Number of MSP discovery runs where the customer list or at least one selected customer's site list failed. | - |
+
 ## Metric Reference
 
 | Metric | Meaning | Main labels |

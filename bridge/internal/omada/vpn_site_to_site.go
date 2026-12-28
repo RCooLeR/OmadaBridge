@@ -2,6 +2,7 @@ package omada
 
 import (
 	"fmt"
+	"net/url"
 
 	"github.com/RCooLeR/omada_exporter/internal/model"
 )
@@ -18,8 +19,8 @@ func (c *Client) getSiteToSiteVpnSummariesFresh() ([]model.SiteToSiteVpnSummary,
 	}
 
 	omadaCID, siteID := c.ContextIDs()
-	urlTemplate := fmt.Sprintf("%s/openapi/v2/%s/sites/%s/vpn/site-to-site-vpns?page=%%d&pageSize=%%d", c.session.Config.Host, omadaCID, siteID)
-	return c.fetchOpenAPIGrid[model.SiteToSiteVpnSummary]("site-to-site VPN summary", urlTemplate)
+	baseURL := fmt.Sprintf("%s/openapi/v2/%s/sites/%s/vpn/site-to-site-vpns", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID))
+	return c.fetchOpenAPIGrid[model.SiteToSiteVpnSummary]("site-to-site VPN summary", baseURL)
 }
 
 // GetSiteToSiteVpnStats returns site-to-site VPN statistics.
@@ -36,8 +37,8 @@ func (c *Client) getSiteToSiteVpnStatsFresh() ([]model.SiteToSiteVpnStats, error
 	var all []model.SiteToSiteVpnStats
 	omadaCID, siteID := c.ContextIDs()
 	for _, vpnType := range []int{2, 4} {
-		urlTemplate := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/setting/vpn/stats/s2s?filters.vpnType=%d&page=%%d&pageSize=%%d", c.session.Config.Host, omadaCID, siteID, vpnType)
-		items, err := c.fetchOpenAPIGrid[model.SiteToSiteVpnStats](fmt.Sprintf("site-to-site VPN stats type=%d", vpnType), urlTemplate)
+		baseURL := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/setting/vpn/stats/s2s?filters.vpnType=%d", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID), vpnType)
+		items, err := c.fetchOpenAPIGrid[model.SiteToSiteVpnStats](fmt.Sprintf("site-to-site VPN stats type=%d", vpnType), baseURL)
 		if err != nil {
 			return nil, err
 		}
@@ -62,6 +63,6 @@ func (c *Client) getSiteToSiteVpnPeerStatsFresh(tunnelID string) ([]model.SiteTo
 	}
 
 	omadaCID, siteID := c.ContextIDs()
-	urlTemplate := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/setting/vpn/stats/s2s/%s/peer?page=%%d&pageSize=%%d", c.session.Config.Host, omadaCID, siteID, tunnelID)
-	return c.fetchOpenAPIGrid[model.SiteToSiteVpnPeerStats](fmt.Sprintf("site-to-site VPN peer stats tunnel=%s", tunnelID), urlTemplate)
+	baseURL := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/setting/vpn/stats/s2s/%s/peer", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID), url.PathEscape(tunnelID))
+	return c.fetchOpenAPIGrid[model.SiteToSiteVpnPeerStats](fmt.Sprintf("site-to-site VPN peer stats tunnel=%s", tunnelID), baseURL)
 }

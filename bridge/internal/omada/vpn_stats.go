@@ -2,6 +2,7 @@ package omada
 
 import (
 	"fmt"
+	"net/url"
 
 	"github.com/RCooLeR/omada_exporter/internal/model"
 )
@@ -19,6 +20,6 @@ func (c *Client) getVpnStatsFresh() ([]model.VpnStats, error) {
 	}
 
 	omadaCID, siteID := c.ContextIDs()
-	urlTemplate := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/setting/vpn/stats/tunnel?page=%%d&pageSize=%%d", c.session.Config.Host, omadaCID, siteID)
-	return c.fetchOpenAPIGrid[model.VpnStats]("VPNStats", urlTemplate)
+	baseURL := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/setting/vpn/stats/tunnel", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID))
+	return c.fetchOpenAPIGrid[model.VpnStats]("VPNStats", baseURL)
 }
