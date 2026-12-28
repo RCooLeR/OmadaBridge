@@ -2,14 +2,19 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RCooLeR/omada_exporter/internal/config"
+	"github.com/RCooLeR/omada_exporter/internal/omada"
 	"github.com/RCooLeR/omada_exporter/internal/omada/session"
 	"github.com/RCooLeR/omada_exporter/internal/testsupport/mspfake"
 	"github.com/prometheus/client_golang/prometheus"
@@ -394,5 +399,208 @@ func TestRunMSPDumpsResponsesPerTarget(t *testing.T) {
 	}
 	if len(entries) != 2 {
 		t.Fatalf("manifests = %v, want one per target", entries)
+	}
+}
+
+func TestRunMSPToleratesPartialCustomerFailureAtStartup(t *testing.T) {
+	t.Run("partial failure starts with healthy customers", func(t *testing.T) {
+		fake := mspfake.New(t)
+		fake.SetForbidden("cust-b", true)
+		conf := mspAppConfig(fake)
+		conf.DumpResponsesDir = t.TempDir()
+		conf.DumpResponsesOnly = true
+
+		if err := Run(context.Background(), conf); err != nil {
+			t.Fatalf("Run failed on partial customer outage at startup: %v", err)
+		}
+		entries, err := filepath.Glob(conf.DumpResponsesDir + "/omada-*/manifest.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// cust-a (2 sites) + cust-c (1 site) = 3 healthy targets dumped.
+		if len(entries) != 3 {
+			t.Fatalf("manifests = %v, want 3 healthy targets", entries)
+		}
+	})
+
+	t.Run("all selected customers failing aborts startup", func(t *testing.T) {
+		fake := mspfake.New(t)
+		fake.SetForbidden("cust-b", true)
+		conf := mspAppConfig(fake)
+		conf.MSPCustomers = "cust-b"
+		conf.DumpResponsesDir = t.TempDir()
+		conf.DumpResponsesOnly = true
+
+		err := Run(context.Background(), conf)
+		if err == nil || !strings.Contains(err.Error(), "all 1 selected customers") {
+			t.Fatalf("Run error = %v, want fatal startup error when all selected customers fail", err)
+		}
+	})
+}
+
+func TestMSPFirstFullScrapeAfterCachedCollectorReportsUp(t *testing.T) {
+	fake := mspfake.New(t)
+	exporter := newTestMSPExporter(t, fake, func(c *config.Config) {
+		c.CacheTTL = 60
+		c.MSPCustomers = "cust-c"
+	})
+	if err := exporter.discover(); err != nil {
+		t.Fatal(err)
+	}
+	handler, _, err := newMSPExporterHandler(exporter.conf, exporter)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm the target session cache with a per-collector scrape first.
+	for _, path := range []string{"/metrics/controller", "/metrics/alert", "/metrics/device", "/metrics/client", "/metrics/vpn", "/metrics/vpn-stats", "/metrics/isp"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, rec.Code)
+		}
+	}
+
+	// Now run the first full /metrics scrape: even if every collector hits cache,
+	// omada_msp_target_up must report 1 rather than a false 0.
+	families := gatherMSP(t, exporter)
+	up := findMetric(families["omada_msp_target_up"], map[string]string{"customer_id": "cust-c", "site_id": "site-c1"})
+	if up == nil || up.GetGauge().GetValue() != 1 {
+		t.Fatalf("omada_msp_target_up after cached per-collector warmup = %v, want 1", up)
+	}
+
+	// A failing per-collector scrape must not clobber the cached full-scrape up=1 state.
+	fake.SetForbidden("cust-c", true)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics/alert", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics/alert = %d", rec.Code)
+	}
+	families = gatherMSP(t, exporter)
+	up = findMetric(families["omada_msp_target_up"], map[string]string{"customer_id": "cust-c", "site_id": "site-c1"})
+	if up == nil || up.GetGauge().GetValue() != 1 {
+		t.Fatalf("omada_msp_target_up after failing per-collector scrape = %v, want 1", up)
+	}
+}
+
+func TestMSPConcurrentFullAndPerCollectorScrapesPreserveStats(t *testing.T) {
+	fake := mspfake.New(t)
+	exporter := newTestMSPExporter(t, fake, nil)
+	if err := exporter.discover(); err != nil {
+		t.Fatal(err)
+	}
+	fake.SetForbidden("cust-b", true)
+	handler, _, err := newMSPExporterHandler(exporter.conf, exporter)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 30)
+	for range 3 {
+		wg.Go(func() {
+			for range 5 {
+				families := gatherMSP(t, exporter)
+				if up := findMetric(families["omada_msp_target_up"], map[string]string{"customer_id": "cust-a", "site_id": "site-a1"}); up == nil || up.GetGauge().GetValue() != 1 {
+					errCh <- errors.New("healthy cust-a/site-a1 reported down during concurrent scrape")
+					return
+				}
+				if up := findMetric(families["omada_msp_target_up"], map[string]string{"customer_id": "cust-b", "site_id": "site-b1"}); up == nil || up.GetGauge().GetValue() != 0 {
+					errCh <- errors.New("forbidden cust-b/site-b1 reported up during concurrent scrape")
+					return
+				}
+			}
+		})
+		wg.Go(func() {
+			for range 5 {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics/controller", nil))
+				if rec.Code != http.StatusOK {
+					errCh <- errors.New("per-collector scrape failed")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}
+
+func TestMSPDiscoverySkipsBlankIDsAndRespectsCanceledContext(t *testing.T) {
+	fake := mspfake.New(t)
+	fake.SetCustomers([]mspfake.Customer{
+		{ID: "  ", Name: "Blank Customer", Sites: []mspfake.Site{{ID: "site-x", Name: "X"}}},
+		{ID: "cust-a", Name: "Alpha", Sites: []mspfake.Site{{ID: "", Name: "Blank Site"}, {ID: "site-a1", Name: "Default"}}},
+	})
+	exporter := newTestMSPExporter(t, fake, nil)
+	if err := exporter.discover(); err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	if got := targetKeys(exporter); !slices.Equal(got, []string{"cust-a/site-a1"}) {
+		t.Fatalf("targets = %v, want [cust-a/site-a1]", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := exporter.discoverContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("discoverContext(canceled) = %v, want context.Canceled", err)
+	}
+}
+
+func TestNonMSPControllerUnchangedWhenMSPModeFalse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/info":
+			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": 0, "result": map[string]any{"omadacId": "std-1"}})
+		case "/std-1/api/v2/loginStatus":
+			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": 0, "result": map[string]any{"login": true}})
+		case "/std-1/api/v2/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": 0, "result": map[string]any{"token": "csrf-1"}})
+		case "/std-1/api/v2/users/current":
+			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": 0, "result": map[string]any{"privilege": map[string]any{"sites": []any{map[string]any{"name": "Default", "key": "site-1"}}}}})
+		case "/std-1/api/v2/settings/system/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": 0, "result": map[string]any{"name": "OC200", "model": "OC200", "upTime": 1000}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": 0, "result": []any{}})
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	conf := &config.Config{
+		Host:        srv.URL,
+		Username:    "exporter",
+		Password:    "secret",
+		SystemType:  config.SystemTypeAuto,
+		OpenAPIAuth: config.OpenAPIAuthDisabled,
+		Site:        "Default",
+		Timeout:     5,
+		LogLevel:    "disabled",
+	}
+	shared, err := session.Configure(conf)
+	if err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if shared.MSPMode() {
+		t.Fatal("standard controller must not enter MSP mode")
+	}
+	collectors := initCollectors(omada.NewClient(shared))
+	handler, _, err := newExporterHandler(conf, collectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, forbidden := range []string{"omada_msp_", `customer="`, `customer_id="`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("non-MSP /metrics output unexpectedly contains %q", forbidden)
+		}
 	}
 }

@@ -80,3 +80,31 @@ func TestMSPDiscoveryRequiresMSPMode(t *testing.T) {
 		t.Fatal("MSPCustomers must fail outside MSP mode")
 	}
 }
+
+func TestMSPDiscoveryEscapesPathSegments(t *testing.T) {
+	fake := mspfake.New(t)
+	fake.MSPID = "msp 1"
+	fake.SetCustomers([]mspfake.Customer{
+		{ID: "cust 1", Name: "Space Customer", Sites: []mspfake.Site{{ID: "site-1", Name: "Default"}}},
+	})
+	root := newMSPTestClient(t, fake)
+
+	customers, err := NewClient(root).MSPCustomers()
+	if err != nil {
+		t.Fatalf("MSPCustomers: %v", err)
+	}
+	if len(customers) != 1 || customers[0].CustomerID != "cust 1" {
+		t.Fatalf("customers = %+v", customers)
+	}
+	view, err := root.ForTarget("cust 1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites, err := NewClient(view).CustomerSites()
+	if err != nil {
+		t.Fatalf("CustomerSites: %v", err)
+	}
+	if len(sites) != 1 || sites[0].SiteID != "site-1" {
+		t.Fatalf("sites = %+v", sites)
+	}
+}

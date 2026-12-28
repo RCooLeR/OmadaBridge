@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Added
+- Add Omada MSP-mode support (`OMADA_SYSTEM_TYPE=auto|msp`), allowing one exporter process to discover and scrape every MSP customer and site with `customer` and `customer_id` labels, bounded target concurrency, periodic re-discovery, and MSP health self-metrics ([#47](https://github.com/RCooLeR/OmadaBridge/pull/47)). Non-MSP controllers and existing single-site/Fusion deployments are unchanged.
+
 ## [2.4.6] - 2026-12-27
 
 ### Added

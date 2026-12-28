@@ -98,8 +98,8 @@ func (c *Client) getNetworkClientsV2Fresh() ([]model.NetworkClient, error) {
 
 func (c *Client) getNetworkClientsV1Fresh() ([]model.NetworkClient, error) {
 	omadaCID, siteID := c.ContextIDs()
-	urlTemplate := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/clients?page=%%d&pageSize=%%d", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID))
-	return c.fetchOpenAPIGrid[model.NetworkClient]("clients v1", urlTemplate)
+	baseURL := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/clients", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID))
+	return c.fetchOpenAPIGrid[model.NetworkClient]("clients v1", baseURL)
 }
 
 func isUnsupportedClientsV2Error(err error) bool {

@@ -2,7 +2,6 @@ package session
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
@@ -10,11 +9,11 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// mspReauthMinInterval bounds how often a target view may force the shared MSP
-// session to log in again. Some per-customer API errors (for example -1005
-// "Operation forbidden") look like authentication failures; without a bound a
-// single misconfigured customer would replace the shared credentials on every
-// request and disturb every other customer.
+// mspReauthMinInterval bounds how often ambiguous auth-looking failures from a
+// target view (such as HTTP 403 or heuristic error text) may force the shared
+// MSP session to log in again. Definitive expiry signals (HTTP 401, -1200,
+// -44112, -44116) bypass the cooldown and are deduplicated by token snapshot
+// inside the auth lock so a real session expiry always recovers immediately.
 var mspReauthMinInterval = 30 * time.Second
 
 type authKind int
@@ -118,56 +117,97 @@ func (c *Client) RequestStats() (ok, failed uint64) {
 	return c.requestsOK.Load(), c.requestsFailed.Load()
 }
 
-func (c *Client) recordOutcome(resp *http.Response, err error) {
+func (c *Client) recordOutcomeResult(failed bool) {
 	if c.authParent == nil {
 		return
 	}
-	if err != nil || resp == nil || resp.StatusCode >= http.StatusBadRequest {
-		c.requestsFailed.Add(1)
-		return
-	}
-	body, readErr := readAndRestoreBody(resp)
-	if readErr != nil || ValidateAPIResponse(body, "") != nil {
+	if failed {
 		c.requestsFailed.Add(1)
 		return
 	}
 	c.requestsOK.Add(1)
 }
 
-// reauthenticateForTarget runs on the root when a target view saw an
-// authentication failure. It re-logs in with the MSP ID unless the shared
-// credentials were renewed very recently; the caller then replays its request
-// with its own (unchanged) customer and site IDs.
-func (c *Client) reauthenticateForTarget(kind authKind) error {
+func (c *Client) lastAuthTime(kind authKind) time.Time {
 	c.authMu.RLock()
-	last := c.lastWebAuthAt
+	defer c.authMu.RUnlock()
 	if kind == openAPIAuthKind {
-		last = c.lastOpenAPIAuthAt
+		return c.lastOpenAPIAuthAt
 	}
-	c.authMu.RUnlock()
-	if !last.IsZero() && time.Since(last) < mspReauthMinInterval {
-		log.Debug().Msg("shared MSP credentials were renewed recently; retrying without a new login")
-		return nil
-	}
+	return c.lastWebAuthAt
+}
+
+// reauthenticateForTarget runs on the root when a target view saw an
+// authentication failure. All token comparison and cooldown checks happen
+// inside singleflight and the auth transition lock so concurrent target views
+// coalesce into one login and a single misconfigured customer cannot thrash
+// shared credentials.
+func (c *Client) reauthenticateForTarget(kind authKind, failedToken string, definitiveAuth bool) error {
 	if kind == openAPIAuthKind {
-		return c.reauthenticateOpenAPISession()
+		return c.reauthenticateMSPOpenAPISession(failedToken, definitiveAuth)
 	}
-	return c.reauthenticateWebSession()
+	return c.reauthenticateMSPWebSessionFor(failedToken, definitiveAuth)
 }
 
 // reauthenticateMSPWebSession logs in again with the MSP ID. Unlike the
 // single-site path it does not resolve a site: /{mspId}/api/v2/users/current
 // fails on MSP controllers, and the root client has no site.
 func (c *Client) reauthenticateMSPWebSession() error {
+	return c.reauthenticateMSPWebSessionFor("", true)
+}
+
+func (c *Client) reauthenticateMSPWebSessionFor(failedToken string, definitiveAuth bool) error {
 	_, err, _ := c.webAuthGroup.Do("web-reauth", func() (any, error) {
 		unlock := c.webAuthTransition.lock()
 		defer unlock()
+
+		if current := c.currentWebToken(); failedToken != "" && current != "" && current != failedToken {
+			return nil, nil
+		}
+		if !definitiveAuth {
+			if last := c.lastAuthTime(webAuthKind); !last.IsZero() && time.Since(last) < mspReauthMinInterval {
+				log.Debug().Msg("shared MSP web credentials were renewed recently; retrying without a new login")
+				return nil, nil
+			}
+		}
 
 		mspID, err := c.getCid()
 		if err != nil {
 			return nil, err
 		}
 		if err := c.login(mspID); err != nil {
+			return nil, err
+		}
+		c.SetContextIDs(mspID, "")
+		c.invalidateRequestCache()
+		return nil, nil
+	})
+	return err
+}
+
+func (c *Client) reauthenticateMSPOpenAPISession(failedToken string, definitiveAuth bool) error {
+	_, err, _ := c.openAPIAuthGroup.Do("openapi-reauth", func() (any, error) {
+		unlock := c.openAuthTransition.lock()
+		defer unlock()
+
+		if current := c.currentOpenAPIAccessToken(); failedToken != "" && current != "" && current != failedToken {
+			return nil, nil
+		}
+		if !definitiveAuth {
+			if last := c.lastAuthTime(openAPIAuthKind); !last.IsZero() && time.Since(last) < mspReauthMinInterval {
+				log.Debug().Msg("shared MSP OpenAPI credentials were renewed recently; retrying without a new login")
+				return nil, nil
+			}
+		}
+
+		mspID, err := c.getCid()
+		if err != nil {
+			return nil, err
+		}
+		if err := c.loginOpenAPI(mspID); err != nil {
+			if definitiveAuth {
+				c.clearOpenAPITokens()
+			}
 			return nil, err
 		}
 		c.SetContextIDs(mspID, "")

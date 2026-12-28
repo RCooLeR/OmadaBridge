@@ -44,6 +44,12 @@ func (id mspTargetIdentity) targetLabels() prometheus.Labels {
 	return prometheus.Labels{"customer": id.CustomerName, "customer_id": id.CustomerID, "site": id.SiteName, "site_id": id.SiteID}
 }
 
+// errPartialMSPDiscovery marks a discovery run where the customer list and at
+// least one selected customer succeeded, while one or more other customers
+// failed to list sites. Startup continues with the healthy targets instead of
+// aborting the entire exporter for one unreachable or forbidden customer.
+var errPartialMSPDiscovery = errors.New("partial MSP discovery failure")
+
 // mspTarget is one scraped customer site with its own API view and collectors.
 type mspTarget struct {
 	identity   mspTargetIdentity
@@ -51,7 +57,9 @@ type mspTarget struct {
 	collectors map[string]prometheus.Collector
 	health     prometheus.Collector
 
+	scrapeMu     sync.Mutex // serializes overlapping scrapes of this target so RequestStats deltas never mix
 	mu           sync.Mutex
+	hasUp        bool
 	up           float64
 	duration     float64
 	lastAPIError float64
@@ -97,8 +105,12 @@ func newMSPExporter(conf *config.Config, root *session.Client) *mspExporter {
 
 func runMSP(ctx context.Context, conf *config.Config, root *session.Client) error {
 	exporter := newMSPExporter(conf, root)
-	if err := exporter.discover(); err != nil {
-		return fmt.Errorf("MSP customer discovery failed: %w", err)
+	if err := exporter.discoverContext(ctx); err != nil {
+		if errors.Is(err, errPartialMSPDiscovery) {
+			log.Error().Err(err).Msg("MSP startup discovery partially failed; continuing with healthy customers")
+		} else {
+			return fmt.Errorf("MSP customer discovery failed: %w", err)
+		}
 	}
 	if conf.DumpResponsesDir != "" {
 		if err := exporter.dumpResponses(ctx, conf.DumpResponsesDir); err != nil {
@@ -131,19 +143,30 @@ func (e *mspExporter) runDiscoveryLoop(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if err := e.discover(); err != nil {
+			if err := e.discoverContext(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				log.Error().Err(err).Msg("MSP re-discovery failed; keeping the current targets")
 			}
 		}
 	}
 }
 
-// discover lists customers and their sites, applies the filters and updates
+// discover lists customers and their sites using a background context.
+func (e *mspExporter) discover() error {
+	return e.discoverContext(context.Background())
+}
+
+// discoverContext lists customers and their sites, applies the filters and updates
 // the target set. A failed customer listing keeps every current target; a
 // failed site listing keeps the current targets of that customer only.
-func (e *mspExporter) discover() error {
+func (e *mspExporter) discoverContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	e.discoveryMu.Lock()
 	defer e.discoveryMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	customers, err := e.api.MSPCustomers()
 	if err != nil {
@@ -158,11 +181,21 @@ func (e *mspExporter) discover() error {
 	siteFilter := e.conf.MSPSiteFilter()
 	var found []mspTargetIdentity
 	failedCustomers := map[string]bool{}
+	validSelected := 0
 	for _, customer := range selected {
-		sites, err := e.customerSites(customer.CustomerID)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		customerID := strings.TrimSpace(customer.CustomerID)
+		if customerID == "" {
+			log.Warn().Str("customer", customer.CustomerName).Msg("skipping MSP customer with empty customerId")
+			continue
+		}
+		validSelected++
+		sites, err := e.customerSites(customerID)
 		if err != nil {
-			failedCustomers[customer.CustomerID] = true
-			log.Error().Err(err).Str("customer", customer.CustomerName).Str("customer_id", customer.CustomerID).Msg("failed to list MSP customer sites; keeping its current targets")
+			failedCustomers[customerID] = true
+			log.Error().Err(err).Str("customer", customer.CustomerName).Str("customer_id", customerID).Msg("failed to list MSP customer sites; keeping its current targets")
 			continue
 		}
 		matched := filterMSPSites(sites, siteFilter)
@@ -170,10 +203,15 @@ func (e *mspExporter) discover() error {
 			log.Info().Str("customer", customer.CustomerName).Int("sites", len(sites)).Msg("MSP customer has no site matching OMADA_SITE")
 		}
 		for _, site := range matched {
+			siteID := strings.TrimSpace(site.SiteID)
+			if siteID == "" {
+				log.Warn().Str("customer", customer.CustomerName).Str("site", site.Name).Msg("skipping MSP site with empty siteId")
+				continue
+			}
 			found = append(found, mspTargetIdentity{
-				CustomerID:   customer.CustomerID,
+				CustomerID:   customerID,
 				CustomerName: customer.CustomerName,
-				SiteID:       site.SiteID,
+				SiteID:       siteID,
 				SiteName:     site.Name,
 			})
 		}
@@ -186,14 +224,17 @@ func (e *mspExporter) discover() error {
 		// Always visible: an exporter without targets is almost always a filter typo.
 		logEvent = log.Log()
 	}
-	logEvent.Int("customers", len(customers)).Int("selected_customers", len(selected)).
+	logEvent.Int("customers", len(customers)).Int("selected_customers", validSelected).
 		Int("targets", total).Int("added", added).Int("removed", removed).
 		Msg("MSP discovery finished")
 	if err != nil {
 		return err
 	}
 	if len(failedCustomers) > 0 {
-		return fmt.Errorf("site listing failed for %d of %d customers", len(failedCustomers), len(selected))
+		if validSelected > 0 && len(failedCustomers) == validSelected {
+			return fmt.Errorf("site listing failed for all %d selected customers", validSelected)
+		}
+		return fmt.Errorf("%w: site listing failed for %d of %d customers", errPartialMSPDiscovery, len(failedCustomers), validSelected)
 	}
 	return nil
 }
@@ -291,6 +332,10 @@ func (e *mspExporter) snapshot() []*mspTarget {
 func (e *mspExporter) dumpResponses(ctx context.Context, dir string) error {
 	var errs []error
 	for _, target := range e.snapshot() {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		if err := debugdump.DumpResponses(ctx, target.session, dir); err != nil {
 			errs = append(errs, fmt.Errorf("dump customer %q site %q: %w", target.identity.CustomerName, target.identity.SiteName, err))
 		}

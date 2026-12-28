@@ -62,17 +62,29 @@ func (c *mspFanoutCollector) Describe(chan<- *prometheus.Desc) {}
 
 func (c *mspFanoutCollector) Collect(ch chan<- prometheus.Metric) {
 	targets := c.exporter.snapshot()
-	var wg sync.WaitGroup
-	for _, target := range targets {
-		wg.Go(func() {
-			// One slot per target bounds the load on the controller; the
-			// collectors of a target still run in parallel inside its slot.
-			c.exporter.scrapeSlots <- struct{}{}
-			defer func() { <-c.exporter.scrapeSlots }()
-			target.collect(ch, c.only)
-		})
+	if len(targets) > 0 {
+		workers := min(len(targets), max(1, cap(c.exporter.scrapeSlots)))
+		work := make(chan *mspTarget, len(targets))
+		for _, target := range targets {
+			work <- target
+		}
+		close(work)
+
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for target := range work {
+					// One slot per target bounds controller load across concurrent
+					// /metrics and /metrics/{collector} scrapes while the bounded
+					// worker pool avoids spawning unbounded goroutines on large fleets.
+					c.exporter.scrapeSlots <- struct{}{}
+					target.collect(ch, c.only)
+					<-c.exporter.scrapeSlots
+				}
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 
 	if c.only != "" {
 		return
@@ -94,6 +106,9 @@ func (c *mspFanoutCollector) Collect(ch chan<- prometheus.Metric) {
 // target health is derived from the API requests made through the target's
 // own session view while they ran.
 func (t *mspTarget) collect(ch chan<- prometheus.Metric, only string) {
+	t.scrapeMu.Lock()
+	defer t.scrapeMu.Unlock()
+
 	okBefore, failedBefore := t.session.RequestStats()
 	start := time.Now()
 
@@ -106,11 +121,11 @@ func (t *mspTarget) collect(ch chan<- prometheus.Metric, only string) {
 	}
 	wg.Wait()
 
+	okAfter, failedAfter := t.session.RequestStats()
+	ok, failed := okAfter-okBefore, failedAfter-failedBefore
 	if only != "" {
 		return
 	}
-	okAfter, failedAfter := t.session.RequestStats()
-	ok, failed := okAfter-okBefore, failedAfter-failedBefore
 
 	t.mu.Lock()
 	if ok+failed > 0 {
@@ -118,6 +133,10 @@ func (t *mspTarget) collect(ch chan<- prometheus.Metric, only string) {
 		if ok > 0 {
 			t.up = 1
 		}
+		t.hasUp = true
+	} else if !t.hasUp && okAfter > 0 {
+		t.up = 1
+		t.hasUp = true
 	}
 	t.duration = time.Since(start).Seconds()
 	t.lastAPIError = float64(failed)

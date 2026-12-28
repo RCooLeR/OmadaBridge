@@ -244,8 +244,8 @@ type controllerSystemStatus struct {
 
 func (c *Client) getControllerSystemStatus() (controllerSystemStatus, error) {
 	omadaCID, _ := c.ContextIDs()
-	url := fmt.Sprintf("%s/%s/api/v2/settings/system/status", c.Config.Host, omadaCID)
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := fmt.Sprintf("%s/%s/api/v2/settings/system/status", c.Config.Host, url.PathEscape(omadaCID))
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return controllerSystemStatus{}, err
 	}

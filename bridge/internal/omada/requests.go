@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/RCooLeR/omada_exporter/internal/config"
 	"github.com/RCooLeR/omada_exporter/internal/omada/session"
@@ -37,13 +39,24 @@ func (c *Client) requireOpenAPICredentials() error {
 }
 
 // fetchOpenAPIGrid loads every page from a paginated Open API grid endpoint.
-func (client *Client) fetchOpenAPIGrid[T any](endpointName, urlTemplate string) ([]T, error) {
+func (client *Client) fetchOpenAPIGrid[T any](endpointName, baseURL string) ([]T, error) {
+	parsedBase, err := url.Parse(baseURL)
+	if err != nil {
+		log.Error().Err(err).Msgf("Error parsing URL for %s", endpointName)
+		return nil, err
+	}
+
 	var all []T
 
 	for page := 1; page <= maxOpenAPIPages; page++ {
-		url := fmt.Sprintf(urlTemplate, page, openAPIPageSize)
+		pageURL := *parsedBase
+		query := pageURL.Query()
+		query.Set("page", strconv.Itoa(page))
+		query.Set("pageSize", strconv.Itoa(openAPIPageSize))
+		pageURL.RawQuery = query.Encode()
+
 		response := openAPIGridResponse[T]{}
-		if err := client.getOpenAPIJSON(url, endpointName, &response); err != nil {
+		if err := client.getOpenAPIJSON(pageURL.String(), endpointName, &response); err != nil {
 			return nil, err
 		}
 

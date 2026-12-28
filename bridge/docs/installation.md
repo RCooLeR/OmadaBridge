@@ -288,10 +288,14 @@ services:
    where the controller ID normally goes.
 3. Discovery repeats every `OMADA_MSP_DISCOVERY_INTERVAL`. If the customer list fails,
    all current targets are kept; if one customer's site list fails, that customer's
-   targets are kept.
-4. One failing customer does not affect the others. Re-logins triggered by a customer
-   are limited to one per 30 seconds so a misconfigured customer cannot keep replacing
-   the shared credentials.
+   targets are kept. At startup, partial customer site-list failures are logged and
+   the exporter continues serving the healthy customers (startup fails only if the
+   customer list itself or every selected customer fails).
+4. One failing customer does not affect the others. Per-customer permission errors
+   (`-1005 Operation forbidden`) do not trigger credential re-login, definitive token
+   or session expiries recover immediately once for all concurrent targets, and other
+   ambiguous auth-like failures from a target are rate-limited to one re-login per
+   30 seconds.
 
 ### Labels
 
