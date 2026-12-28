@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/RCooLeR/omada_exporter/internal/model"
@@ -38,10 +39,10 @@ func (c *Client) getNetworkClientsFresh() ([]model.NetworkClient, error) {
 
 func (c *Client) getNetworkClientsV2Fresh() ([]model.NetworkClient, error) {
 	omadaCID, siteID := c.ContextIDs()
-	url := fmt.Sprintf("%s/openapi/v2/%s/sites/%s/clients", c.session.Config.Host, omadaCID, siteID)
+	reqURL := fmt.Sprintf("%s/openapi/v2/%s/sites/%s/clients", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID))
 	var all []model.NetworkClient
 
-	for page := 1; ; page++ {
+	for page := 1; page <= maxOpenAPIPages; page++ {
 		requestBody, err := json.Marshal(clientRequest{
 			Filters: clientFilters{
 				Active: true,
@@ -56,7 +57,7 @@ func (c *Client) getNetworkClientsV2Fresh() ([]model.NetworkClient, error) {
 			return nil, err
 		}
 
-		req, err := http.NewRequest("POST", url, bytes.NewReader(requestBody))
+		req, err := http.NewRequest("POST", reqURL, bytes.NewReader(requestBody))
 		if err != nil {
 			return nil, err
 		}
@@ -91,11 +92,13 @@ func (c *Client) getNetworkClientsV2Fresh() ([]model.NetworkClient, error) {
 			return all, nil
 		}
 	}
+
+	return nil, fmt.Errorf("clients exceeded maximum pagination limit (%d pages)", maxOpenAPIPages)
 }
 
 func (c *Client) getNetworkClientsV1Fresh() ([]model.NetworkClient, error) {
 	omadaCID, siteID := c.ContextIDs()
-	urlTemplate := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/clients?page=%%d&pageSize=%%d", c.session.Config.Host, omadaCID, siteID)
+	urlTemplate := fmt.Sprintf("%s/openapi/v1/%s/sites/%s/clients?page=%%d&pageSize=%%d", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID))
 	return c.fetchOpenAPIGrid[model.NetworkClient]("clients v1", urlTemplate)
 }
 

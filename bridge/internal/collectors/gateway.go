@@ -26,7 +26,9 @@ func (c *DeviceCollector) collectGateway(ch chan<- prometheus.Metric, gateway *m
 		c.client.Settings().Site,
 		siteID,
 	}
-	ch <- prometheus.MustNewConstMetric(c.omadaDeviceTemp, prometheus.GaugeValue, gateway.GetTemp(), labels...)
+	if temp := gateway.GetTemp(); temp > 0 {
+		ch <- prometheus.MustNewConstMetric(c.omadaDeviceTemp, prometheus.GaugeValue, temp, labels...)
+	}
 	ch <- prometheus.MustNewConstMetric(c.omadaDeviceTxRate, prometheus.GaugeValue, gateway.TxRate, labels...)
 	ch <- prometheus.MustNewConstMetric(c.omadaDeviceRxRate, prometheus.GaugeValue, gateway.RxRate, labels...)
 	for _, wan := range gateway.Wans {
@@ -43,7 +45,9 @@ func (c *DeviceCollector) collectGateway(ch chan<- prometheus.Metric, gateway *m
 		ch <- prometheus.MustNewConstMetric(c.omadaWanLinkSpeedMbps, prometheus.GaugeValue, float64(wan.GetLinkSpeed()), wanLabels...)
 		ch <- prometheus.MustNewConstMetric(c.omadaWanRxRate, prometheus.GaugeValue, wan.RxRate, wanLabels...)
 		ch <- prometheus.MustNewConstMetric(c.omadaWanTxRate, prometheus.GaugeValue, wan.TxRate, wanLabels...)
-		ch <- prometheus.MustNewConstMetric(c.omadaWanLatency, prometheus.GaugeValue, float64(wan.Latency), wanLabels...)
+		if wan.Latency > 0 {
+			ch <- prometheus.MustNewConstMetric(c.omadaWanLatency, prometheus.GaugeValue, float64(wan.Latency), wanLabels...)
+		}
 	}
 	if c.trackPortMetrics() {
 		for _, port := range gateway.Ports {

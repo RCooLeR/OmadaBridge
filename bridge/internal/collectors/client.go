@@ -3,6 +3,7 @@ package collector
 import (
 	"fmt"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/RCooLeR/omada_exporter/internal/model"
 	"github.com/RCooLeR/omada_exporter/internal/omada"
@@ -23,6 +24,7 @@ type clientCollector struct {
 	omadaClientRxRate                *prometheus.Desc
 	omadaClientConnectedTotal        *prometheus.Desc
 	client                           *omada.Client
+	lastCollectSucceeded             atomic.Bool
 }
 
 const clientNegotiationRateBitsPerKbit = 1000
@@ -98,6 +100,13 @@ func (c *clientCollector) trackClientMetrics() bool {
 	return trackClientMetrics(c.client)
 }
 
+// LastCollectSucceeded reports whether the most recent Collect fetched client
+// inventory without error. Downstream MQTT presence tracking uses this to avoid
+// marking all clients away during transient Omada API failures.
+func (c *clientCollector) LastCollectSucceeded() bool {
+	return c.lastCollectSucceeded.Load()
+}
+
 // Collect fetches current data and emits Prometheus metrics.
 func (c *clientCollector) Collect(ch chan<- prometheus.Metric) {
 	client := c.client
@@ -106,9 +115,11 @@ func (c *clientCollector) Collect(ch chan<- prometheus.Metric) {
 	site := config.Site
 	clients, err := client.GetNetworkClients()
 	if err != nil {
+		c.lastCollectSucceeded.Store(false)
 		log.Error().Err(err).Msg("Failed to get clients")
 		return
 	}
+	c.lastCollectSucceeded.Store(true)
 	_, siteID := client.ContextIDs()
 
 	totals := map[string]int{}
@@ -180,7 +191,7 @@ func NewClientCollector(apiClient *omada.Client) *clientCollector {
 		"site_id",
 	}
 
-	return &clientCollector{
+	collector := &clientCollector{
 		omadaClientDownloadActivityBytes: prometheus.NewDesc("omada_client_download_activity_bytes",
 			"The current download activity for the client in bytes.",
 			labels,
@@ -243,4 +254,6 @@ func NewClientCollector(apiClient *omada.Client) *clientCollector {
 
 		client: apiClient,
 	}
+	collector.lastCollectSucceeded.Store(true)
+	return collector
 }

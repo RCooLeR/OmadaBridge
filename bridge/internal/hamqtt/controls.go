@@ -409,15 +409,20 @@ func (p *Publisher) refreshControls(ctx context.Context) {
 		}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.epoch != epoch || ctx.Err() != nil {
+		c.mu.Unlock()
 		return
 	}
 	if err != nil || !p.client.Settings().AllowDeviceControl {
 		c.ready = false
-		p.publishBytes(p.controlAvailabilityTopic(), []byte("offline"), true)
+		offlineButtons := make([]string, 0, len(c.buttons))
 		for _, button := range c.buttons {
-			p.publishBytes(button.AvailabilityTopic, []byte("offline"), true)
+			offlineButtons = append(offlineButtons, button.AvailabilityTopic)
+		}
+		c.mu.Unlock()
+		p.publishBytes(p.controlAvailabilityTopic(), []byte("offline"), true)
+		for _, topic := range offlineButtons {
+			p.publishBytes(topic, []byte("offline"), true)
 		}
 		return
 	}
@@ -458,57 +463,129 @@ func (p *Publisher) refreshControls(ctx context.Context) {
 			delete(c.lastAttempt, topic)
 		}
 	}
-	allPublished := true
+	toPublish := make([]controlButton, 0, len(current))
 	for _, button := range current {
+		copyBtn := button
+		copyBtn.Config = maps.Clone(button.Config)
+		copyBtn.Attributes = maps.Clone(button.Attributes)
+		toPublish = append(toPublish, copyBtn)
+	}
+	toRetire := p.collectRetireCandidatesLocked()
+	c.mu.Unlock()
+
+	allPublished := true
+	for _, button := range toPublish {
 		allPublished = p.publishControlJSON(button.DiscoveryTopic, button.Config) && allPublished
 		allPublished = p.publishControlJSON(button.AttributesTopic, button.Attributes) && allPublished
 		allPublished = p.publishBytes(button.AvailabilityTopic, []byte("online"), true) && allPublished
 	}
-	c.ready = allPublished
-	p.reconcileControlsLocked()
+
+	var retiredOK []controlButton
+	if allPublished {
+		retiredOK = p.publishRetirements(toRetire)
+	}
+
+	c.mu.Lock()
+	for _, old := range retiredOK {
+		if _, exists := c.buttons[old.CommandTopic]; !exists {
+			delete(c.retained, old.DiscoveryTopic)
+			delete(c.statusDirty, old.CommandTopic)
+		}
+	}
+	stillValid := c.epoch == epoch && c.connected && ctx.Err() == nil
+	if stillValid {
+		c.ready = allPublished
+	}
+	c.mu.Unlock()
+
+	if !stillValid {
+		return
+	}
 	status := "offline"
 	if allPublished {
 		status = "online"
 	}
 	if !p.publishBytes(p.controlAvailabilityTopic(), []byte(status), true) {
-		c.ready = false
+		c.mu.Lock()
+		if c.epoch == epoch {
+			c.ready = false
+		}
+		c.mu.Unlock()
 	}
 }
 
-func (p *Publisher) reconcileControls() {
+func (p *Publisher) collectRetireCandidatesLocked() []controlButton {
 	c := p.controls
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	p.reconcileControlsLocked()
-}
-
-func (p *Publisher) reconcileControlsLocked() {
-	c := p.controls
-	if !c.ready || !c.connected {
-		return
-	}
+	var toRetire []controlButton
 	for topic, old := range c.retained {
 		if _, exists := c.buttons[old.CommandTopic]; exists {
 			delete(c.retained, topic)
 			continue
 		}
+		toRetire = append(toRetire, old)
+	}
+	return toRetire
+}
+
+func (p *Publisher) publishRetirements(toRetire []controlButton) []controlButton {
+	if len(toRetire) == 0 {
+		return nil
+	}
+	retired := make([]controlButton, 0, len(toRetire))
+	for _, old := range toRetire {
 		p.publishBytes(old.AvailabilityTopic, []byte("offline"), true)
-		if p.publishBytes(topic, nil, true) && p.publishBytes(old.AttributesTopic, nil, true) {
-			delete(c.retained, topic)
+		if p.publishBytes(old.DiscoveryTopic, nil, true) && p.publishBytes(old.AttributesTopic, nil, true) {
+			retired = append(retired, old)
+		}
+	}
+	return retired
+}
+
+func (p *Publisher) reconcileControls() {
+	c := p.controls
+	c.mu.Lock()
+	if !c.ready || !c.connected {
+		c.mu.Unlock()
+		return
+	}
+	toRetire := p.collectRetireCandidatesLocked()
+	c.mu.Unlock()
+
+	retiredOK := p.publishRetirements(toRetire)
+	if len(retiredOK) == 0 {
+		return
+	}
+	c.mu.Lock()
+	for _, old := range retiredOK {
+		if _, exists := c.buttons[old.CommandTopic]; !exists {
+			delete(c.retained, old.DiscoveryTopic)
 			delete(c.statusDirty, old.CommandTopic)
 		}
 	}
+	c.mu.Unlock()
 }
 
 func (p *Publisher) publishControlStatuses() {
+	type statusUpdate struct {
+		attributesTopic string
+		attributes      map[string]any
+	}
 	c := p.controls
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	updates := make([]statusUpdate, 0, len(c.statusDirty))
 	for topic := range c.statusDirty {
 		if button, ok := c.buttons[topic]; ok {
-			p.publishJSON(button.AttributesTopic, maps.Clone(button.Attributes), true)
+			updates = append(updates, statusUpdate{
+				attributesTopic: button.AttributesTopic,
+				attributes:      maps.Clone(button.Attributes),
+			})
 		}
 		delete(c.statusDirty, topic)
+	}
+	c.mu.Unlock()
+
+	for _, update := range updates {
+		p.publishJSON(update.attributesTopic, update.attributes, true)
 	}
 }
 

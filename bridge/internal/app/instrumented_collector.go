@@ -100,15 +100,28 @@ func (h *collectorHealth) Collect(ch chan<- prometheus.Metric) {
 // how long the collector took and catches panics so one broken collector does
 // not take down the whole scrape.
 type instrumentedCollector struct {
-	name       string
-	delegate   prometheus.Collector
-	health     *collectorHealth
-	panicCount atomic.Uint64
+	name          string
+	delegate      prometheus.Collector
+	health        *collectorHealth
+	panicCount    atomic.Uint64
+	lastCompleted atomic.Bool
 }
 
 func newInstrumentedCollector(name string, delegate prometheus.Collector, health *collectorHealth) prometheus.Collector {
 	health.track(name)
-	return &instrumentedCollector{name: name, delegate: delegate, health: health}
+	c := &instrumentedCollector{name: name, delegate: delegate, health: health}
+	c.lastCompleted.Store(true)
+	return c
+}
+
+func (c *instrumentedCollector) LastCollectSucceeded() bool {
+	if !c.lastCompleted.Load() {
+		return false
+	}
+	if status, ok := c.delegate.(interface{ LastCollectSucceeded() bool }); ok {
+		return status.LastCollectSucceeded()
+	}
+	return true
 }
 
 func (c *instrumentedCollector) Describe(ch chan<- *prometheus.Desc) {
@@ -118,10 +131,12 @@ func (c *instrumentedCollector) Describe(ch chan<- *prometheus.Desc) {
 func (c *instrumentedCollector) Collect(ch chan<- prometheus.Metric) {
 	start := time.Now()
 	completed := 1.0
+	c.lastCompleted.Store(true)
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			completed = 0
+			c.lastCompleted.Store(false)
 			c.panicCount.Add(1)
 			log.Error().
 				Str("collector", c.name).

@@ -273,3 +273,26 @@ func TestMakeRequestUsesHTTPCompatibleHeaders(t *testing.T) {
 func contains(value, part string) bool {
 	return strings.Contains(value, part)
 }
+
+func TestSetControllerIDPreservesSiteID(t *testing.T) {
+	client := &Client{}
+	client.SetContextIDs("old-cid", "live-site")
+	client.setControllerID("new-cid")
+	cid, siteID := client.ContextIDs()
+	if cid != "new-cid" || siteID != "live-site" {
+		t.Fatalf("ContextIDs() = (%q, %q), want (new-cid, live-site)", cid, siteID)
+	}
+}
+
+func TestCreateHTTPClientBlocksRedirects(t *testing.T) {
+	client, err := createHttpClient(false, 5)
+	if err != nil {
+		t.Fatalf("createHttpClient() error = %v", err)
+	}
+	if client.CheckRedirect == nil {
+		t.Fatal("createHttpClient() CheckRedirect = nil, want redirect blocker")
+	}
+	if got := client.CheckRedirect(&http.Request{}, nil); !errors.Is(got, http.ErrUseLastResponse) {
+		t.Fatalf("CheckRedirect() = %v, want http.ErrUseLastResponse", got)
+	}
+}

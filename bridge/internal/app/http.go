@@ -15,6 +15,7 @@ import (
 const (
 	exporterReadHeaderTimeout   = 5 * time.Second
 	exporterReadTimeout         = 10 * time.Second
+	exporterWriteTimeout        = 60 * time.Second
 	exporterIdleTimeout         = 60 * time.Second
 	exporterMaxHeaderBytes      = 1 << 20
 	exporterMaxHeaderValueCount = 100
@@ -108,6 +109,7 @@ func newExporterHTTPServer(addr string, handler http.Handler) *http.Server {
 		Handler:             handler,
 		ReadHeaderTimeout:   exporterReadHeaderTimeout,
 		ReadTimeout:         exporterReadTimeout,
+		WriteTimeout:        exporterWriteTimeout,
 		IdleTimeout:         exporterIdleTimeout,
 		MaxHeaderBytes:      exporterMaxHeaderBytes,
 		MaxHeaderValueCount: exporterMaxHeaderValueCount,

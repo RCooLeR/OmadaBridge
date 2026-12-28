@@ -817,6 +817,82 @@ func TestLoadRetainedInventoryMarksAbsentClientNotHome(t *testing.T) {
 	})
 }
 
+func TestPublishAllPreservesTrackersWhenClientFetchFailed(t *testing.T) {
+	const trackerStateTopic = "omada_exporter/device_trackers/aa_bb_cc_dd_ee_ff/state"
+	mqttClient := &recordingMQTTClient{messages: map[string][]byte{}}
+	registry := prometheus.NewRegistry()
+	publisher := &Publisher{
+		client: &session.Client{Config: &config.Config{
+			MQTTDiscoveryPrefix: "homeassistant",
+			MQTTTopicPrefix:     "omada_exporter",
+			MQTTRetain:          true,
+		}},
+		registry:              registry,
+		mqtt:                  mqttClient,
+		availabilityTopic:     "omada_exporter/status",
+		clientCollectorStatus: func() bool { return false },
+		published:             map[string]struct{}{},
+		knownClients: map[string]clientTracker{
+			"aa_bb_cc_dd_ee_ff": {
+				StateTopic:      trackerStateTopic,
+				AttributesTopic: "omada_exporter/device_trackers/aa_bb_cc_dd_ee_ff/attributes",
+				Labels:          map[string]string{"mac": "aa:bb:cc:dd:ee:ff"},
+			},
+		},
+		lastClientTrackers: map[string]clientTracker{},
+		clientLastSeen:     map[string]time.Time{},
+		clientAttributes:   map[string]string{},
+		retainedDiscovery:  map[string]string{},
+		retainedStates:     map[string]map[string]string{},
+	}
+
+	publisher.publishAll()
+	if _, published := mqttClient.messages[trackerStateTopic]; published {
+		t.Fatalf("tracker state published despite failed client fetch: %q", mqttClient.messages[trackerStateTopic])
+	}
+}
+
+func TestPublishDiscoveryRetriesAfterBrokerFailure(t *testing.T) {
+	const discoveryTopic = "homeassistant/sensor/omada_exporter/test_metric/config"
+	mqttClient := &recordingMQTTClient{
+		messages:        map[string][]byte{},
+		publishFailures: map[string]int{discoveryTopic: 1},
+	}
+	publisher := &Publisher{
+		client: &session.Client{Config: &config.Config{
+			MQTTDiscoveryPrefix: "homeassistant",
+			MQTTTopicPrefix:     "omada_exporter",
+			MQTTRetain:          true,
+		}},
+		mqtt:              mqttClient,
+		availabilityTopic: "omada_exporter/status",
+		published:         map[string]struct{}{},
+	}
+	ent := entity{
+		Component:      "sensor",
+		ObjectID:       "test_metric",
+		UniqueID:       "omada_exporter_test_metric",
+		Name:           "Test Metric",
+		DiscoveryTopic: discoveryTopic,
+		StateTopic:     "omada_exporter/entities/test_metric/state",
+		MetricName:     "omada_test_metric",
+		Device:         map[string]any{"identifiers": []string{"omada"}},
+	}
+
+	publisher.publishDiscovery(ent, dto.MetricType_GAUGE)
+	if _, ok := publisher.published[discoveryTopic]; ok {
+		t.Fatal("failed discovery publish was cached in published map")
+	}
+
+	publisher.publishDiscovery(ent, dto.MetricType_GAUGE)
+	if _, ok := publisher.published[discoveryTopic]; !ok {
+		t.Fatal("successful discovery publish was not cached")
+	}
+	if got := mqttClient.publishCounts[discoveryTopic]; got != 2 {
+		t.Fatalf("discovery publish attempts = %d, want 2", got)
+	}
+}
+
 type recordingMQTTClient struct {
 	messages            map[string][]byte
 	publishCounts       map[string]int

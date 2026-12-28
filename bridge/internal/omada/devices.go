@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/RCooLeR/omada_exporter/internal/model"
 	"github.com/RCooLeR/omada_exporter/internal/omada/session"
@@ -24,8 +25,8 @@ func (c *Client) GetDevices() ([]model.DevicesInterface, error) {
 // additional port and WAN details from follow-up requests.
 func (c *Client) getDevicesFresh() ([]model.DevicesInterface, error) {
 	omadaCID, siteID := c.ContextIDs()
-	url := fmt.Sprintf("%s/%s/api/v2/sites/%s/devices", c.session.Config.Host, omadaCID, siteID)
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := fmt.Sprintf("%s/%s/api/v2/sites/%s/devices", c.session.Config.Host, url.PathEscape(omadaCID), url.PathEscape(siteID))
+	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +146,8 @@ func (d *devicesResponse) UnmarshalJSON(data []byte) error {
 			}
 			d.Result = append(d.Result, &olt)
 		default:
-			return fmt.Errorf("unknown device type: %s", hint.Type)
+			log.Warn().Str("type", hint.Type).Msg("Skipping unsupported Omada device type")
+			continue
 		}
 	}
 

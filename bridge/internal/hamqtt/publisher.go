@@ -31,22 +31,24 @@ type controllerSource interface {
 
 // Publisher publishes collected metrics to Home Assistant over MQTT.
 type Publisher struct {
-	client             controllerSource
-	registry           *prometheus.Registry
-	mqtt               mqtt.Client
-	availabilityTopic  string
-	published          map[string]struct{}
-	knownClients       map[string]clientTracker
-	lastClientTrackers map[string]clientTracker
-	clientLastSeen     map[string]time.Time
-	clientAttributes   map[string]string
-	trackedClientMACs  []string
-	metricSamples      map[string]metricSample
-	retainedDiscovery  map[string]string
-	retainedStates     map[string]map[string]string
-	retainedLoaded     bool
-	mu                 sync.Mutex
-	controls           *controlState
+	client                controllerSource
+	registry              *prometheus.Registry
+	mqtt                  mqtt.Client
+	availabilityTopic     string
+	clientCollectorStatus func() bool
+	republish             chan struct{}
+	published             map[string]struct{}
+	knownClients          map[string]clientTracker
+	lastClientTrackers    map[string]clientTracker
+	clientLastSeen        map[string]time.Time
+	clientAttributes      map[string]string
+	trackedClientMACs     []string
+	metricSamples         map[string]metricSample
+	retainedDiscovery     map[string]string
+	retainedStates        map[string]map[string]string
+	retainedLoaded        bool
+	mu                    sync.Mutex
+	controls              *controlState
 }
 
 // clientTracker stores MQTT topics and labels for a tracked client.
@@ -115,21 +117,30 @@ func NewPublisher(client controllerSource, collectors map[string]prometheus.Coll
 		}
 	}
 
+	var clientStatus func() bool
+	if clientCollector, ok := collectors["client"]; ok {
+		if status, ok := clientCollector.(interface{ LastCollectSucceeded() bool }); ok {
+			clientStatus = status.LastCollectSucceeded
+		}
+	}
+
 	prefix := scopedValue(topicPrefix(client.Settings().MQTTTopicPrefix), client.Settings().BridgeID)
 	return &Publisher{
-		client:             client,
-		registry:           registry,
-		availabilityTopic:  prefix + "/status",
-		published:          map[string]struct{}{},
-		knownClients:       map[string]clientTracker{},
-		lastClientTrackers: map[string]clientTracker{},
-		clientLastSeen:     map[string]time.Time{},
-		clientAttributes:   map[string]string{},
-		trackedClientMACs:  parseTrackedClientMACs(client.Settings().MQTTTrackedClientMACs),
-		metricSamples:      map[string]metricSample{},
-		retainedDiscovery:  map[string]string{},
-		retainedStates:     map[string]map[string]string{},
-		controls:           newControlState(),
+		client:                client,
+		registry:              registry,
+		availabilityTopic:     prefix + "/status",
+		clientCollectorStatus: clientStatus,
+		republish:             make(chan struct{}, 1),
+		published:             map[string]struct{}{},
+		knownClients:          map[string]clientTracker{},
+		lastClientTrackers:    map[string]clientTracker{},
+		clientLastSeen:        map[string]time.Time{},
+		clientAttributes:      map[string]string{},
+		trackedClientMACs:     parseTrackedClientMACs(client.Settings().MQTTTrackedClientMACs),
+		metricSamples:         map[string]metricSample{},
+		retainedDiscovery:     map[string]string{},
+		retainedStates:        map[string]map[string]string{},
+		controls:              newControlState(),
 	}, nil
 }
 
@@ -172,6 +183,8 @@ func (p *Publisher) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-p.republish:
+			p.publishAll()
 		case <-ticker.C:
 			p.publishAll()
 		}
@@ -194,6 +207,7 @@ func (p *Publisher) mqttClientOptions() *mqtt.ClientOptions {
 	opts.SetWill(p.availabilityTopic, "offline", 0, true)
 	opts.OnConnect = func(client mqtt.Client) {
 		log.Info().Msg("connected to mqtt broker")
+		p.subscribeHomeAssistantBirth(client)
 		p.controlsConnected(client)
 		p.publishBytes(p.availabilityTopic, []byte("online"), true)
 	}
@@ -284,9 +298,42 @@ func (p *Publisher) publishAll() {
 		}
 	}
 
-	p.publishClientTrackers(seenClients)
+	if p.clientCollectorStatus != nil && !p.clientCollectorStatus() {
+		log.Warn().Msg("client inventory fetch failed; skipping client tracker offline transitions")
+	} else {
+		p.publishClientTrackers(seenClients)
+	}
 	p.removeInfrastructureClientTrackers(ctx)
 	p.reconcileSupersededEntities(currentEntities)
+}
+
+func (p *Publisher) subscribeHomeAssistantBirth(client mqtt.Client) {
+	if client == nil {
+		return
+	}
+	birthTopic := topicPrefix(p.client.Settings().MQTTDiscoveryPrefix) + "/status"
+	token := client.Subscribe(birthTopic, 0, func(_ mqtt.Client, msg mqtt.Message) {
+		if strings.TrimSpace(strings.ToLower(string(msg.Payload()))) != "online" {
+			return
+		}
+		p.mu.Lock()
+		clear(p.published)
+		p.mu.Unlock()
+		if p.republish != nil {
+			select {
+			case p.republish <- struct{}{}:
+			default:
+			}
+		}
+		if p.controls != nil {
+			notifyControl(p.controls.refresh)
+		}
+	})
+	if !token.WaitTimeout(mqttConnectTimeout) {
+		log.Warn().Str("topic", birthTopic).Msg("timed out subscribing to Home Assistant birth topic")
+	} else if err := token.Error(); err != nil {
+		log.Warn().Err(err).Str("topic", birthTopic).Msg("failed subscribing to Home Assistant birth topic")
+	}
 }
 
 // publishDiscovery publishes Home Assistant discovery data for a metric entity.
@@ -298,7 +345,6 @@ func (p *Publisher) publishDiscovery(ent entity, metricType dto.MetricType) {
 			return
 		}
 	}
-	p.published[ent.DiscoveryTopic] = struct{}{}
 	p.mu.Unlock()
 
 	config := map[string]any{
@@ -334,7 +380,14 @@ func (p *Publisher) publishDiscovery(ent entity, metricType dto.MetricType) {
 		config["expire_after"] = p.client.Settings().MQTTExpireAfter
 	}
 
-	p.publishJSON(ent.DiscoveryTopic, config, p.client.Settings().MQTTRetain)
+	if p.publishJSON(ent.DiscoveryTopic, config, p.client.Settings().MQTTRetain) {
+		p.mu.Lock()
+		if p.published == nil {
+			p.published = map[string]struct{}{}
+		}
+		p.published[ent.DiscoveryTopic] = struct{}{}
+		p.mu.Unlock()
+	}
 }
 
 // publishMetricState publishes the current state payload for an entity.
@@ -630,7 +683,6 @@ func (p *Publisher) publishClientTrackerDiscovery(id string, tracker clientTrack
 			return
 		}
 	}
-	p.published[discoveryTopic] = struct{}{}
 	p.mu.Unlock()
 
 	config := map[string]any{
@@ -652,17 +704,24 @@ func (p *Publisher) publishClientTrackerDiscovery(id string, tracker clientTrack
 			"support_url": "https://github.com/RCooLeR/omada_exporter",
 		},
 	}
-	p.publishJSON(discoveryTopic, config, p.client.Settings().MQTTRetain)
+	if p.publishJSON(discoveryTopic, config, p.client.Settings().MQTTRetain) {
+		p.mu.Lock()
+		if p.published == nil {
+			p.published = map[string]struct{}{}
+		}
+		p.published[discoveryTopic] = struct{}{}
+		p.mu.Unlock()
+	}
 }
 
 // publishJSON marshals a payload and publishes it as JSON.
-func (p *Publisher) publishJSON(topic string, payload any, retained bool) {
+func (p *Publisher) publishJSON(topic string, payload any, retained bool) bool {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		log.Error().Err(err).Str("topic", topic).Msg("failed to encode mqtt payload")
-		return
+		return false
 	}
-	p.publishBytes(topic, body, retained)
+	return p.publishBytes(topic, body, retained)
 }
 
 // publishBytes publishes a raw MQTT payload and reports whether the broker
